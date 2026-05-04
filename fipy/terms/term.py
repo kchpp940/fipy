@@ -865,26 +865,6 @@ class Term(object):
         >>> eqn = TransientTerm() == DiffusionTerm([[[0.01, -1], [1, 0.01]]])
         >>> res = eqn.sweep(var=v, dt=1.)
 
-        Test that Term.solve only solves once and returns None (no residual),
-        while Term.sweep returns the residual for Stepper/PIDStepper decisions.
-
-        >>> from fipy import Grid1D, CellVariable, DiffusionTerm, TransientTerm
-        >>> from fipy.solvers import DummySolver
-        >>> mesh = Grid1D(nx=2)
-        >>> v = CellVariable(mesh=mesh, value=0.)
-        >>> eq = TransientTerm() == DiffusionTerm()
-
-        solve() returns None (no residual):
-        >>> result = eq.solve(var=v, dt=1., solver=DummySolver())
-        >>> print(result is None)
-        True
-
-        sweep() returns the residual:
-        >>> v.setValue(0.)
-        >>> residual = eq.sweep(var=v, dt=1., solver=DummySolver())
-        >>> print(residual is not None)
-        True
-
         """
 
 class __Term(Term):

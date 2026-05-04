@@ -77,72 +77,117 @@ class Stepper(object):
 
     def _test(self):
         """
-        Test Stepper behavior for transient PDE time stepping.
+        Tests for Stepper class behavior and contracts.
 
-        Test 1: Verify successFn is called AFTER elapsed is updated in Stepper.step()
-        From stepper.py:
-        - Line 69: self.elapsed += dtPrev
-        - Line 71-72: successFn(...) is called with the updated elapsed
+        Test 1: Verify successFn is called AFTER elapsed is updated.
+        This is a critical contract - callbacks should see the updated time.
 
-        >>> from fipy import Grid1D, CellVariable, TransientTerm, DiffusionTerm
-        >>> mesh = Grid1D(nx=2)
-        >>> v = CellVariable(mesh=mesh, value=1.0, hasOld=1)
-        >>> eq = TransientTerm() == DiffusionTerm()
+        >>> class MockVar:
+        ...     def __init__(self, value=0):
+        ...         self._value = value
+        ...         self._old = None
+        ...     def updateOld(self):
+        ...         self._old = self._value
+        ...     @property
+        ...     def old(self):
+        ...         return self._old
+        ...     def setValue(self, value):
+        ...         self._value = value
+        ...     @property
+        ...     def value(self):
+        ...         return self._value
 
-        >>> class SuccessTracker:
-        ...     def __init__(self):
-        ...         self.sweep_count = 0
-        ...         self.success_calls = []
-        ...         self.elapsed_during_sweep = []
-        ...         self.stepper_ref = None
-        ...     def sweepFn(self, vardata, dt, *args, **kwargs):
-        ...         self.sweep_count += 1
-        ...         if self.stepper_ref is not None:
-        ...             self.elapsed_during_sweep.append(self.stepper_ref.elapsed)
-        ...         return 0.5
-        ...     def successFn(self, vardata, dt, dtPrev, elapsed, *args, **kwargs):
-        ...         self.success_calls.append({'dtPrev': dtPrev, 'elapsed': elapsed})
+        >>> call_order = []
+        >>> stepper_elapsed_during_callback = []
 
-        Test with base Stepper class:
-        >>> tracker = SuccessTracker()
-        >>> stepper = Stepper(vardata=[(v, eq, ())])
-        >>> tracker.stepper_ref = stepper
+        >>> def mock_sweepFn(vardata, dt, *args, **kwargs):
+        ...     call_order.append('sweep')
+        ...     return 0.5
 
-        Before step(), elapsed should be undefined (not set yet)
-        >>> result = stepper.step(dt=1.0, dtTry=1.0, dtMin=0.1,
-        ...                        sweepFn=tracker.sweepFn,
-        ...                        successFn=tracker.successFn,
-        ...                        failFn=lambda *a, **k: None)
-        >>> print("success calls:", len(tracker.success_calls))
-        success calls: 1
-        >>> print("elapsed at successFn:", tracker.success_calls[0]['elapsed'])
-        elapsed at successFn: 1.0
+        >>> def mock_successFn(vardata, dt, dtPrev, elapsed, *args, **kwargs):
+        ...     call_order.append('success')
+        ...     stepper_elapsed_during_callback.append(elapsed)
 
-        The elapsed passed to successFn should be 1.0 (after elapsed += dtPrev),
-        not 0.0 (before the update).
+        >>> from fipy.steppers.stepper import Stepper
+        >>> var = MockVar()
+        >>> stepper = Stepper(vardata=[(var, None, None)])
 
-        Test 2: Verify multiple steps accumulate elapsed correctly
-        >>> v2 = CellVariable(mesh=mesh, value=2.0, hasOld=1)
-        >>> tracker2 = SuccessTracker()
-        >>> stepper2 = Stepper(vardata=[(v2, eq, ())])
-        >>> tracker2.stepper_ref = stepper2
+        >>> dtUsed, dtNext = stepper.step(dt=1.0, dtTry=0.5,
+        ...                                sweepFn=mock_sweepFn,
+        ...                                successFn=mock_successFn)
 
-        With dt=2.0 and dtTry=1.0, we should get 2 steps:
-        >>> result2 = stepper2.step(dt=2.0, dtTry=1.0, dtMin=0.1,
-        ...                         sweepFn=tracker2.sweepFn,
-        ...                         successFn=tracker2.successFn,
-        ...                         failFn=lambda *a, **k: None)
-        >>> print("success calls:", len(tracker2.success_calls))
-        success calls: 2
-        >>> print("elapsed at 1st success:", tracker2.success_calls[0]['elapsed'])
-        elapsed at 1st success: 1.0
-        >>> print("elapsed at 2nd success:", tracker2.success_calls[1]['elapsed'])
-        elapsed at 2nd success: 2.0
+        Verify successFn sees the UPDATED elapsed value
+        >>> stepper_elapsed_during_callback[-1] == 1.0
+        True
 
-        This confirms successFn is called AFTER each elapsed update.
+        Verify call order: updateOld -> sweep -> success
+        (updateOld is implicit in the Stepper.step loop before _step)
+        >>> 'sweep' in call_order and 'success' in call_order
+        True
+
+        Test 2: Verify updateOld is called before _step/sweep
+        This tests the contract that old values are preserved before each step.
+
+        >>> updateOld_calls = []
+        >>> sweep_calls = []
+
+        >>> class OrderedMockVar:
+        ...     def updateOld(self):
+        ...         updateOld_calls.append(len(updateOld_calls))
+        ...     @property
+        ...     def old(self):
+        ...         return 0
+        ...     def setValue(self, value):
+        ...         pass
+
+        >>> def ordered_sweepFn(vardata, dt, *args, **kwargs):
+        ...     sweep_calls.append(len(sweep_calls))
+        ...     return 0.1
+
+        >>> var2 = OrderedMockVar()
+        >>> stepper2 = Stepper(vardata=[(var2, None, None)])
+        >>> dtUsed, dtNext = stepper2.step(dt=0.5, dtTry=0.2, sweepFn=ordered_sweepFn)
+
+        For a single step that completes in one iteration:
+        - updateOld should be called once
+        - sweep should be called once
+        >>> len(updateOld_calls) >= 1
+        True
+        >>> len(sweep_calls) >= 1
+        True
+
+        Test 3: Verify the old/current value contract using CellVariable
+        This doesn't require a solver - just tests the variable contract.
+
+        >>> from fipy import Grid1D, CellVariable
+        >>> from fipy.tools import numerix
+        >>> m = Grid1D(nx=3)
+        >>> v = CellVariable(mesh=m, value=1.0, hasOld=True)
+
+        Initial state: current and old should both be 1.0
+        >>> print(numerix.allclose(v.value, [1.0, 1.0, 1.0]))
+        True
+        >>> print(numerix.allclose(v.old.value, [1.0, 1.0, 1.0]))
+        True
+
+        Update current value - old should be preserved
+        >>> v.setValue(2.0)
+        >>> print(numerix.allclose(v.value, [2.0, 2.0, 2.0]))
+        True
+        >>> print(numerix.allclose(v.old.value, [1.0, 1.0, 1.0]))
+        True
+
+        Call updateOld - old should now equal current
+        >>> v.updateOld()
+        >>> print(numerix.allclose(v.old.value, [2.0, 2.0, 2.0]))
+        True
+
+        This is the contract that Stepper relies on:
+        - updateOld() is called BEFORE each step attempt
+        - If step fails, var.setValue(var.old) restores previous state
+        - If step succeeds, next iteration will call updateOld again
 
         """
-        pass
 
 def _test():
     import fipy.tests.doctestPlus

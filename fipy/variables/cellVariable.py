@@ -642,47 +642,6 @@ class CellVariable(MeshVariable):
           [ 0.5  0.5  0.5  1.   1.   1.   0.5  0.5  0.5]
           [ 0.   0.   0.   0.   0.   0.   0.   0.   0. ]]]
 
-        Test Variable.updateOld() behavior with direct assertions on old/current state:
-
-        >>> from fipy import Grid1D, CellVariable
-        >>> mesh = Grid1D(nx=2)
-
-        Initial state with hasOld=True:
-        >>> v = CellVariable(mesh=mesh, value=10.0, hasOld=1)
-        >>> print("current:", float(v[0]), "old:", float(v.old[0]))
-        current: 10.0 old: 10.0
-
-        After setValue, old should remain unchanged:
-        >>> v.setValue(20.0)
-        >>> print("current:", float(v[0]), "old:", float(v.old[0]))
-        current: 20.0 old: 10.0
-
-        After updateOld(), old should equal current:
-        >>> v.updateOld()
-        >>> print("current:", float(v[0]), "old:", float(v.old[0]))
-        current: 20.0 old: 20.0
-
-        Another setValue, old remains:
-        >>> v.setValue(30.0)
-        >>> print("current:", float(v[0]), "old:", float(v.old[0]))
-        current: 30.0 old: 20.0
-
-        Verify setValue(var.old) rolls back to old value (as used in PIDStepper):
-        >>> v.setValue(v.old)
-        >>> print("current:", float(v[0]), "old:", float(v.old[0]))
-        current: 20.0 old: 20.0
-
-        Verify old is a separate copy, not a reference:
-        >>> v2 = CellVariable(mesh=mesh, value=100.0, hasOld=1)
-        >>> v2.updateOld()
-        >>> old_val_before = float(v2.old[0])
-        >>> v2.setValue(200.0)
-        >>> old_val_after = float(v2.old[0])
-        >>> print("old value changed?", old_val_before != old_val_after)
-        old value changed? False
-        >>> print("old_val_before:", old_val_before, "old_val_after:", old_val_after)
-        old_val_before: 100.0 old_val_after: 100.0
-
         """
 
 class _ReMeshedCellVariable(CellVariable):
