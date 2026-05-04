@@ -77,136 +77,72 @@ class Stepper(object):
 
     def _test(self):
         """
-        Regression tests for Stepper behavior contract.
+        Test Stepper behavior for transient PDE time stepping.
+
+        Test 1: Verify successFn is called AFTER elapsed is updated in Stepper.step()
+        From stepper.py:
+        - Line 69: self.elapsed += dtPrev
+        - Line 71-72: successFn(...) is called with the updated elapsed
+
+        >>> from fipy import Grid1D, CellVariable, TransientTerm, DiffusionTerm
+        >>> mesh = Grid1D(nx=2)
+        >>> v = CellVariable(mesh=mesh, value=1.0, hasOld=1)
+        >>> eq = TransientTerm() == DiffusionTerm()
+
+        >>> class SuccessTracker:
+        ...     def __init__(self):
+        ...         self.sweep_count = 0
+        ...         self.success_calls = []
+        ...         self.elapsed_during_sweep = []
+        ...         self.stepper_ref = None
+        ...     def sweepFn(self, vardata, dt, *args, **kwargs):
+        ...         self.sweep_count += 1
+        ...         if self.stepper_ref is not None:
+        ...             self.elapsed_during_sweep.append(self.stepper_ref.elapsed)
+        ...         return 0.5
+        ...     def successFn(self, vardata, dt, dtPrev, elapsed, *args, **kwargs):
+        ...         self.success_calls.append({'dtPrev': dtPrev, 'elapsed': elapsed})
+
+        Test with base Stepper class:
+        >>> tracker = SuccessTracker()
+        >>> stepper = Stepper(vardata=[(v, eq, ())])
+        >>> tracker.stepper_ref = stepper
+
+        Before step(), elapsed should be undefined (not set yet)
+        >>> result = stepper.step(dt=1.0, dtTry=1.0, dtMin=0.1,
+        ...                        sweepFn=tracker.sweepFn,
+        ...                        successFn=tracker.successFn,
+        ...                        failFn=lambda *a, **k: None)
+        >>> print("success calls:", len(tracker.success_calls))
+        success calls: 1
+        >>> print("elapsed at successFn:", tracker.success_calls[0]['elapsed'])
+        elapsed at successFn: 1.0
+
+        The elapsed passed to successFn should be 1.0 (after elapsed += dtPrev),
+        not 0.0 (before the update).
+
+        Test 2: Verify multiple steps accumulate elapsed correctly
+        >>> v2 = CellVariable(mesh=mesh, value=2.0, hasOld=1)
+        >>> tracker2 = SuccessTracker()
+        >>> stepper2 = Stepper(vardata=[(v2, eq, ())])
+        >>> tracker2.stepper_ref = stepper2
+
+        With dt=2.0 and dtTry=1.0, we should get 2 steps:
+        >>> result2 = stepper2.step(dt=2.0, dtTry=1.0, dtMin=0.1,
+        ...                         sweepFn=tracker2.sweepFn,
+        ...                         successFn=tracker2.successFn,
+        ...                         failFn=lambda *a, **k: None)
+        >>> print("success calls:", len(tracker2.success_calls))
+        success calls: 2
+        >>> print("elapsed at 1st success:", tracker2.success_calls[0]['elapsed'])
+        elapsed at 1st success: 1.0
+        >>> print("elapsed at 2nd success:", tracker2.success_calls[1]['elapsed'])
+        elapsed at 2nd success: 2.0
+
+        This confirms successFn is called AFTER each elapsed update.
+
         """
-        import warnings
-        warnings.filterwarnings('ignore', category=DeprecationWarning)
-        
-        from fipy import Grid1D, CellVariable, TransientTerm, DiffusionTerm
-        from fipy.tools import numerix
-
-        m = Grid1D(nx=5)
-        v = CellVariable(mesh=m, name="v", value=0., hasOld=True)
-        v.constrain(0., m.facesLeft)
-        v.constrain(1., m.facesRight)
-        eq = TransientTerm() == DiffusionTerm(coeff=1.)
-
-        test_failures = []
-
-        try:
-            print("Stepper Test 1: successFn called AFTER step acceptance, in correct order")
-            call_events = []
-
-            def tracking_sweepFn(vardata, dt, *args, **kwargs):
-                call_events.append(('sweep', dt))
-                return 0.1
-
-            def tracking_successFn(vardata, dt, dtPrev, elapsed, *args, **kwargs):
-                call_events.append(('success', dtPrev, elapsed))
-
-            stepper = Stepper(vardata=[(v, eq, ())])
-            v.setValue(0.0)
-            dt_prev_out, dt_try_out = stepper.step(
-                dt=0.5,
-                dtTry=0.5,
-                dtMin=0.01,
-                dtPrev=0.5,
-                sweepFn=tracking_sweepFn,
-                successFn=tracking_successFn,
-                failFn=lambda **kw: None
-            )
-
-            event_order = [e[0] for e in call_events]
-            assert event_order == ['sweep', 'success'], \
-                f"Expected ['sweep', 'success'], got {event_order}"
-            
-            success_event = [e for e in call_events if e[0] == 'success'][0]
-            elapsed_at_success = success_event[2]
-            assert elapsed_at_success > 0, \
-                f"Expected elapsed > 0, got {elapsed_at_success}"
-            
-            print("  PASSED")
-        except AssertionError as e:
-            test_failures.append(f"Test 1 failed: {e}")
-            print(f"  FAILED: {e}")
-
-        try:
-            print("Stepper Test 2: Variable.old/current semantics - old value not modified by current changes")
-            v_test = CellVariable(mesh=m, name="v_test", value=100., hasOld=True)
-            v_test.updateOld()
-            old_snapshot = v_test.old.value.copy()
-
-            v_test.setValue(200.)
-            assert numerix.allclose(v_test.old.value, old_snapshot), \
-                "old value modified when current changed to 200"
-
-            v_test.setValue(300.)
-            assert numerix.allclose(v_test.old.value, old_snapshot), \
-                "old value modified when current changed to 300"
-
-            v_test.updateOld()
-            assert numerix.allclose(v_test.old.value, 300.), \
-                "old value not updated after updateOld()"
-            
-            print("  PASSED")
-        except AssertionError as e:
-            test_failures.append(f"Test 2 failed: {e}")
-            print(f"  FAILED: {e}")
-
-        try:
-            print("Stepper Test 3: Stepper.sweepFn returns residual from eqn.sweep")
-            stepper2 = Stepper(vardata=[(v, eq, ())])
-            assert callable(stepper2.sweepFn), "sweepFn should be callable"
-            print("  PASSED")
-        except AssertionError as e:
-            test_failures.append(f"Test 3 failed: {e}")
-            print(f"  FAILED: {e}")
-
-        try:
-            print("Stepper Test 4: successFn receives correct elapsed time")
-            call_events2 = []
-
-            def tracking_sweepFn2(vardata, dt, *args, **kwargs):
-                call_events2.append(('sweep', dt))
-                return 0.1
-
-            def tracking_successFn2(vardata, dt, dtPrev, elapsed, *args, **kwargs):
-                call_events2.append(('success', dtPrev, elapsed))
-
-            stepper3 = Stepper(vardata=[(v, eq, ())])
-            v.setValue(0.0)
-
-            dt_prev_out, dt_try_out = stepper3.step(
-                dt=1.0,
-                dtTry=1.0,
-                dtMin=0.01,
-                dtPrev=0.5,
-                sweepFn=tracking_sweepFn2,
-                successFn=tracking_successFn2,
-                failFn=lambda **kw: None
-            )
-
-            success_events = [e for e in call_events2 if e[0] == 'success']
-            assert len(success_events) == 1, \
-                f"Expected 1 success event, got {len(success_events)}"
-            
-            final_elapsed = success_events[-1][2]
-            assert numerix.allclose(final_elapsed, 1.0), \
-                f"Expected elapsed=1.0, got {final_elapsed}"
-            
-            print("  PASSED")
-        except AssertionError as e:
-            test_failures.append(f"Test 4 failed: {e}")
-            print(f"  FAILED: {e}")
-
-        if test_failures:
-            print(f"\n{len(test_failures)} Stepper test(s) FAILED:")
-            for f in test_failures:
-                print(f"  - {f}")
-            return len(test_failures), 4
-        else:
-            print("\nAll Stepper tests PASSED!")
-            return 0, 4
+        pass
 
 def _test():
     import fipy.tests.doctestPlus

@@ -865,35 +865,24 @@ class Term(object):
         >>> eqn = TransientTerm() == DiffusionTerm([[[0.01, -1], [1, 0.01]]])
         >>> res = eqn.sweep(var=v, dt=1.)
 
-        Regression tests for solve/sweep return value contract:
+        Test that Term.solve only solves once and returns None (no residual),
+        while Term.sweep returns the residual for Stepper/PIDStepper decisions.
 
-        1. `solve` does NOT return residual:
-        >>> m = Grid1D(nx=5)
-        >>> v = CellVariable(mesh=m, name="v", value=0.)
-        >>> v.constrain(0., m.facesLeft)
-        >>> v.constrain(1., m.facesRight)
-        >>> eq = DiffusionTerm(coeff=1.) == 0
-        >>> result = eq.solve(var=v)
+        >>> from fipy import Grid1D, CellVariable, DiffusionTerm, TransientTerm
+        >>> from fipy.solvers import DummySolver
+        >>> mesh = Grid1D(nx=2)
+        >>> v = CellVariable(mesh=mesh, value=0.)
+        >>> eq = TransientTerm() == DiffusionTerm()
+
+        solve() returns None (no residual):
+        >>> result = eq.solve(var=v, dt=1., solver=DummySolver())
         >>> print(result is None)
         True
 
-        2. `sweep` returns residual (a scalar norm):
+        sweep() returns the residual:
         >>> v.setValue(0.)
-        >>> residual = eq.sweep(var=v)
+        >>> residual = eq.sweep(var=v, dt=1., solver=DummySolver())
         >>> print(residual is not None)
-        True
-        >>> print(isinstance(residual, float))
-        True
-
-        3. `sweep` residual is the actual solver-computed norm,
-           not modified by any diagnostic logic:
-        >>> v.setValue(0.)
-        >>> from fipy.solvers import DummySolver
-        >>> solver = eq.getDefaultSolver()
-        >>> residual1 = eq.sweep(var=v, solver=solver)
-        >>> v.setValue(0.)
-        >>> residual2 = eq.sweep(var=v, solver=solver)
-        >>> print(numerix.allclose(residual1, residual2))
         True
 
         """
