@@ -1,4 +1,4 @@
-from fipy.steppers.stepper import Stepper, _StepContext
+from fipy.steppers.stepper import Stepper
 from fipy.tools.decorators import deprecate
 
 __all__ = ["PseudoRKQSStepper"]
@@ -21,56 +21,19 @@ class PseudoRKQSStepper(Stepper):
         self.pshrink = pshrink
         self.errcon = errcon
 
-    def _resetVariablesToOld(self):
-        """Reset all variables to their old values.
-
-        Uses Variable's internal _resetToOld() method rather than
-        directly calling setValue(var.old), preserving encapsulation.
-
-        This is called when a time step is rejected and needs to be
-        retried with a smaller dt.
-        """
-        for var, eqn, bcs in self.vardata:
-            var._resetToOld()
-
     def _step(self, dt, dtPrev, sweepFn, failFn, *args, **kwargs):
-        """Perform a single adaptive time step.
-
-        Control flow (unchanged):
-        1. Call sweepFn to get residual
-        2. If residual > 1.:
-           - Call failFn
-           - Reset variables via _resetVariablesToOld()
-           - Reduce dt
-           - Loop back to try again
-        3. Otherwise:
-           - Calculate dtNext
-           - Return (dt, dtNext)
-
-        The `_StepContext` (if provided) is only for diagnostic
-        recording and does NOT affect any decisions.
-        """
-        ctx = _StepContext._fromKwargs(kwargs)
         residual = 1e100
-
         while residual > 1.:
             residual = sweepFn(vardata=self.vardata, dt=dt, *args, **kwargs)
-
-            if ctx is not None:
-                ctx.record_residual(residual)
-                ctx.dt = dt
-                ctx.dtPrev = dtPrev
 
             if residual > 1.:
                 # step failed
                 failFn(vardata=self.vardata, dt=dt, *args, **kwargs)
 
-                self._resetVariablesToOld()
-
-                if ctx is not None:
-                    ctx.mark_rejected()
-
+                # revert
                 for var, eqn, bcs in self.vardata:
+                    var.setValue(var.old)
+
                     dt = max(self.safety * dt * residual**self.pgrow, 0.1 * dt)
 
                 dt = self._lowerBound(dt)
@@ -79,8 +42,5 @@ class PseudoRKQSStepper(Stepper):
             dtNext = dt * self.safety * residual**self.pshrink
         else:
             dtNext = 5 * dt
-
-        if ctx is not None:
-            ctx.mark_accepted(dtNext=dtNext)
 
         return dt, dtNext

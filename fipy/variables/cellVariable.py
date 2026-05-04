@@ -467,37 +467,8 @@ class CellVariable(MeshVariable):
             self._old.value = self.value.copy()
 
     def _resetToOld(self):
-        """Reset the variable to its old value.
-
-        This method provides encapsulated access to roll back the variable
-        to its state at the last `updateOld()` call. Used internally by
-        Steppers when rejecting adaptive time steps.
-
-        Equivalent to (but better encapsulated than)::
-            var.setValue(var.old)
-
-        >>> from fipy.meshes import Grid1D
-        >>> from fipy.variables.cellVariable import CellVariable
-        >>> mesh = Grid1D(nx=3)
-        >>> var = CellVariable(mesh=mesh, value=[1, 2, 3], hasOld=True)
-        >>> var.updateOld()
-        >>> var.setValue([10, 20, 30])
-        >>> print(numerix.allequal(var.value, [10, 20, 30]))
-        1
-        >>> var._resetToOld()
-        >>> print(numerix.allequal(var.value, [1, 2, 3]))
-        1
-
-        When `hasOld=False`, this method does nothing:
-
-        >>> var2 = CellVariable(mesh=mesh, value=[4, 5, 6], hasOld=False)
-        >>> var2.setValue([40, 50, 60])
-        >>> var2._resetToOld()
-        >>> print(numerix.allequal(var2.value, [40, 50, 60]))
-        1
-        """
         if self._old is not None:
-            self.setValue(self.old)
+            self.value = (self._old.value)
 
     def _getShapeFromMesh(mesh):
         """

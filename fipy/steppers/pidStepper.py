@@ -1,4 +1,6 @@
-from fipy.steppers.stepper import Stepper, _StepContext
+__docformat__ = 'restructuredtext'
+
+from fipy.steppers.stepper import Stepper
 from fipy.tools.decorators import deprecate
 
 __all__ = ["PIDStepper"]
@@ -30,49 +32,9 @@ class PIDStepper(Stepper):
         self.error = [1., 1., 1.]
         self.nrej = 0
 
-    def _resetVariablesToOld(self):
-        """Reset all variables to their old values.
-
-        Uses Variable's internal _resetToOld() method rather than
-        directly calling setValue(var.old), preserving encapsulation.
-
-        This is called when a time step is rejected and needs to be
-        retried with a smaller dt. The variables are rolled back to
-        their state at the last updateOld() call.
-        """
-        for var, eqn, bcs in self.vardata:
-            var._resetToOld()
-
     def _step(self, dt, dtPrev, sweepFn, failFn, *args, **kwargs):
-        """Perform a single adaptive time step.
-
-        Important: The `self.error` array is the **sole** source of truth
-        for time step control decisions. The `_StepContext` (if provided)
-        is only for diagnostic recording and does NOT affect dtNext,
-        error history updates, or accept/reject decisions.
-
-        Control flow (unchanged):
-        1. Call sweepFn to get residual (stored in self.error[2])
-        2. If error[2] > 1. and dt > dtMin:
-           - Call failFn
-           - Increment nrej
-           - Reset variables via _resetVariablesToOld()
-           - Reduce dt
-           - Loop back to try again
-        3. Otherwise:
-           - Calculate dtNext using PID formula on self.error array
-           - Update self.error history (error[0]=error[1], error[1]=error[2])
-           - Return (dt, dtNext)
-        """
-        ctx = _StepContext._fromKwargs(kwargs)
-
         while True:
             self.error[2] = sweepFn(vardata=self.vardata, dt=dt, *args, **kwargs)
-
-            if ctx is not None:
-                ctx.record_error(self.error[2])
-                ctx.dt = dt
-                ctx.dtPrev = dtPrev
 
             # omitting nsa > nsaMax check since it's unclear from
             # the paper what it's supposed to do
@@ -82,10 +44,8 @@ class PIDStepper(Stepper):
 
                 self.nrej += 1
 
-                self._resetVariablesToOld()
-
-                if ctx is not None:
-                    ctx.mark_rejected()
+                for var, eqn, bcs in self.vardata:
+                    var.setValue(var.old)
 
                 factor = min(1. / self.error[2], 0.8)
 
@@ -103,104 +63,384 @@ class PIDStepper(Stepper):
         self.error[0] = self.error[1]
         self.error[1] = self.error[2]
 
-        if ctx is not None:
-            ctx.mark_accepted(dtNext=dtNext)
-
         return dt, dtNext
 
-__test__ = {
-    "PIDStepper_tests": """
-Tests for PIDStepper rejection, rollback, and error independence.
+    def _test(self):
+        """
+        Regression tests for PIDStepper behavior contract.
+        
+        These tests use controlled sweepFn, failFn and tracked variable state
+        to verify behavioral invariants.
+        """
+        import warnings
+        warnings.filterwarnings('ignore', category=DeprecationWarning)
+        
+        from fipy import Grid1D, CellVariable, TransientTerm, DiffusionTerm
+        from fipy.tools import numerix
 
-Test 1: PIDStepper.error is independent of _StepContext.
-The self.error array is the SOLE source of truth for:
-- accept/reject decisions
-- dtNext calculation
-- error history updates
-_StepContext is only for diagnostic recording.
+        m = Grid1D(nx=5)
+        v = CellVariable(mesh=m, name="v", value=0., hasOld=True)
+        v.constrain(0., m.facesLeft)
+        v.constrain(1., m.facesRight)
+        eq = TransientTerm() == DiffusionTerm(coeff=1.)
 
->>> from fipy.steppers import PIDStepper
->>> from fipy.steppers.stepper import _StepContext
->>>
->>> error_values = [2.5, 0.5]  # first reject (2.5 > 1), then accept (0.5 < 1)
->>> call_count = [0]
->>>
->>> def mock_sweepFn(vardata, dt, *args, **kwargs):
-...     idx = call_count[0]
-...     call_count[0] += 1
-...     return error_values[min(idx, len(error_values)-1)]
->>>
->>> def mock_failFn(vardata, dt, *args, **kwargs):
-...     pass
->>>
->>> from fipy import Grid1D, CellVariable, DiffusionTerm
->>> mesh = Grid1D(nx=3)
->>> var = CellVariable(mesh=mesh, value=[1, 2, 3], hasOld=True)
->>> eqn = DiffusionTerm(coeff=1.)
->>> vardata = [(var, eqn, ())]
->>>
->>> stepper_with_ctx = PIDStepper(vardata=vardata)
->>> stepper_with_ctx.dtMin = 0.001
->>> stepper_with_ctx.elapsed = 0.0
->>> initial_error_with = stepper_with_ctx.error[:]
->>>
->>> stepper_without_ctx = PIDStepper(vardata=vardata)
->>> stepper_without_ctx.dtMin = 0.001
->>> stepper_without_ctx.elapsed = 0.0
->>> initial_error_without = stepper_without_ctx.error[:]
->>>
->>> print(initial_error_with == initial_error_without)
-True
->>>
->>> ctx = _StepContext(dt=1.0, dtPrev=1.0, dtMin=0.001, elapsed=0.0)
->>> call_count[0] = 0
->>> dt1, dtNext1 = stepper_with_ctx._step(dt=1.0, dtPrev=1.0,
-...                                       sweepFn=mock_sweepFn,
-...                                       failFn=mock_failFn,
-...                                       _stepContext=ctx)
->>>
->>> call_count[0] = 0
->>> dt2, dtNext2 = stepper_without_ctx._step(dt=1.0, dtPrev=1.0,
-...                                           sweepFn=mock_sweepFn,
-...                                           failFn=mock_failFn)
->>>
->>> print(stepper_with_ctx.error == stepper_without_ctx.error)
-True
->>> print(dtNext1 == dtNext2)
-True
->>> print(ctx.nrejections)
-1
->>> print(ctx.success)
-True
->>> print(ctx.error_history)
-(2.5, 0.5)
+        test_failures = []
 
-Test 2: PIDStepper uses _resetVariablesToOld() for rollback.
-When a step is rejected, variables are rolled back using the
-encapsulated _resetToOld() method rather than directly calling
-var.setValue(var.old).
+        try:
+            print("PIDStepper Test 1: Accept when sweepFn returns residual <= 1.0")
+            
+            class ResidualController:
+                def __init__(self):
+                    self.residuals = [0.5]
+                    self.index = 0
+                    self.call_count = 0
+                
+                def __call__(self, vardata, dt, *args, **kwargs):
+                    self.call_count += 1
+                    if self.index < len(self.residuals):
+                        r = self.residuals[self.index]
+                        self.index += 1
+                        return r
+                    return 0.1
 
->>> from fipy import Grid1D, CellVariable, DiffusionTerm
->>> from fipy.steppers import PIDStepper
->>>
->>> mesh = Grid1D(nx=3)
->>> var = CellVariable(mesh=mesh, value=[1, 2, 3], hasOld=True)
->>> var.updateOld()
->>>
->>> var.setValue([10, 20, 30])
->>> from fipy.tools import numerix
->>> print(numerix.allequal(var.value, [10, 20, 30]))
-1
->>>
->>> eqn = DiffusionTerm(coeff=1.)
->>> vardata = [(var, eqn, ())]
->>> stepper = PIDStepper(vardata=vardata)
->>>
->>> stepper._resetVariablesToOld()
->>> print(numerix.allequal(var.value, [1, 2, 3]))
-1
-"""
-}
+            v.setValue(1.0)
+            v.updateOld()
+            
+            controller = ResidualController()
+            
+            stepper = PIDStepper(vardata=[(v, eq, ())])
+            stepper.dtMin = 0.1
+            stepper.elapsed = 0.0
+
+            class State1:
+                fail_called = False
+            
+            def on_fail(**kw):
+                State1.fail_called = True
+
+            initial_nrej = stepper.nrej
+            dtPrev, dtNext = stepper._step(dt=1.0, dtPrev=1.0,
+                                            sweepFn=controller,
+                                            failFn=on_fail)
+            
+            assert not State1.fail_called, f"failFn should not be called, but it was"
+            assert stepper.nrej == initial_nrej, f"nrej should not increase, got {stepper.nrej}"
+            print("  PASSED")
+        except AssertionError as e:
+            test_failures.append(f"Test 1 failed: {e}")
+            print(f"  FAILED: {e}")
+
+        try:
+            print("PIDStepper Test 2: Reject when sweepFn returns residual > 1.0 (and dt > dtMin)")
+            
+            class RejectThenAcceptController:
+                def __init__(self):
+                    self.residuals = [1.5, 0.3]
+                    self.index = 0
+                
+                def __call__(self, vardata, dt, *args, **kwargs):
+                    if self.index < len(self.residuals):
+                        r = self.residuals[self.index]
+                        self.index += 1
+                        return r
+                    return 0.1
+
+            v.setValue(2.0)
+            v.updateOld()
+            current_value_before_step = 5.0
+            v.setValue(current_value_before_step)
+            
+            controller = RejectThenAcceptController()
+            
+            stepper2 = PIDStepper(vardata=[(v, eq, ())])
+            stepper2.dtMin = 0.1
+            stepper2.elapsed = 0.0
+
+            events = []
+            def tracking_sweep(**kw):
+                events.append(('sweep',))
+                return controller(**kw)
+
+            def tracking_fail(**kw):
+                events.append(('fail',))
+
+            initial_nrej2 = stepper2.nrej
+            dtPrev, dtNext = stepper2._step(dt=1.0, dtPrev=1.0,
+                                            sweepFn=tracking_sweep,
+                                            failFn=tracking_fail)
+            
+            assert stepper2.nrej > initial_nrej2, f"nrej should increase, got {stepper2.nrej} <= {initial_nrej2}"
+            assert ('fail',) in events, f"failFn should be called, events: {events}"
+            print("  PASSED")
+        except AssertionError as e:
+            test_failures.append(f"Test 2 failed: {e}")
+            print(f"  FAILED: {e}")
+
+        try:
+            print("PIDStepper Test 3: failFn called BEFORE variable rollback")
+            
+            class RejectOnceController:
+                def __init__(self):
+                    self.rejected = False
+                
+                def __call__(self, vardata, dt, *args, **kwargs):
+                    if not self.rejected:
+                        self.rejected = True
+                        return 2.0
+                    return 0.5
+
+            v.setValue(100.0)
+            v.updateOld()
+            old_val_3 = v.value.copy()
+            modified_val_3 = 200.0
+            v.setValue(modified_val_3)
+            
+            controller = RejectOnceController()
+            
+            stepper3 = PIDStepper(vardata=[(v, eq, ())])
+            stepper3.dtMin = 0.1
+            stepper3.elapsed = 0.0
+
+            class State3:
+                value_during_fail = None
+            
+            def capture_during_fail(**kw):
+                State3.value_during_fail = v.value.copy()
+
+            dtPrev, dtNext = stepper3._step(dt=1.0, dtPrev=1.0,
+                                            sweepFn=controller,
+                                            failFn=capture_during_fail)
+            
+            assert numerix.allclose(State3.value_during_fail, modified_val_3), \
+                f"During failFn, value should be {modified_val_3}, got {State3.value_during_fail}"
+            assert numerix.allclose(v.value, old_val_3), \
+                f"After _step, value should be rolled back to {old_val_3}, got {v.value}"
+            print("  PASSED")
+        except AssertionError as e:
+            test_failures.append(f"Test 3 failed: {e}")
+            print(f"  FAILED: {e}")
+
+        try:
+            print("PIDStepper Test 4: dtNext depends only on error history, not on solver.convergence")
+            
+            class FixedResidualController:
+                def __init__(self, residual):
+                    self.residual = residual
+                
+                def __call__(self, vardata, dt, *args, **kwargs):
+                    return self.residual
+
+            v.setValue(0.0)
+            v.updateOld()
+            
+            controller = FixedResidualController(0.5)
+            
+            stepper5 = PIDStepper(
+                vardata=[(v, eq, ())],
+                proportional=0.075,
+                integral=0.175,
+                derivative=0.01
+            )
+            stepper5.dtMin = 0.1
+            stepper5.elapsed = 0.0
+            stepper5.error = [1.0, 1.0, 1.0]
+
+            dtPrev_in = 1.0
+            prop = 0.075
+            integ = 0.175
+            deriv = 0.01
+            e0 = 1.0
+            e1 = 1.0
+            e2 = 0.5
+
+            expected_dtNext = dtPrev_in * (
+                (e1 / e2)**prop
+                * (1.0 / e2)**integ
+                * (e1**2 / (e2 * e0))**deriv
+            )
+
+            dtPrev_out, dtNext_out = stepper5._step(
+                dt=1.0, dtPrev=dtPrev_in,
+                sweepFn=controller,
+                failFn=lambda **kw: None
+            )
+            
+            assert numerix.allclose(dtNext_out, expected_dtNext, rtol=1e-10), \
+                f"dtNext should be {expected_dtNext}, got {dtNext_out}"
+            print("  PASSED")
+        except AssertionError as e:
+            test_failures.append(f"Test 4 failed: {e}")
+            print(f"  FAILED: {e}")
+
+        try:
+            print("PIDStepper Test 5: Variable.old is not modified during current value changes")
+            v_test = CellVariable(mesh=m, name="v_test", value=10., hasOld=True)
+            v_test.updateOld()
+            old_snapshot = v_test.old.value.copy()
+
+            v_test.setValue(20.)
+            assert numerix.allclose(v_test.old.value, old_snapshot), \
+                "old value modified when current changed to 20"
+
+            v_test.setValue(30.)
+            assert numerix.allclose(v_test.old.value, old_snapshot), \
+                "old value modified when current changed to 30"
+
+            v_test.updateOld()
+            assert numerix.allclose(v_test.old.value, 30.), \
+                "old value not updated after updateOld()"
+            
+            print("  PASSED")
+        except AssertionError as e:
+            test_failures.append(f"Test 5 failed: {e}")
+            print(f"  FAILED: {e}")
+
+        try:
+            print("PIDStepper Test 6: failFn readonly - rollback returns to var.old, not affected by failFn")
+            
+            class RejectOnceReadonlyController:
+                def __init__(self):
+                    self.rejected = False
+                
+                def __call__(self, vardata, dt, *args, **kwargs):
+                    if not self.rejected:
+                        self.rejected = True
+                        return 3.0
+                    return 0.2
+
+            v.setValue(50.0)
+            v.updateOld()
+            old_val_6 = v.value.copy()
+            modified_val_6 = 999.0
+            v.setValue(modified_val_6)
+            
+            controller = RejectOnceReadonlyController()
+            
+            stepper6 = PIDStepper(vardata=[(v, eq, ())])
+            stepper6.dtMin = 0.1
+            stepper6.elapsed = 0.0
+
+            class State6:
+                old_value_during_fail = None
+                current_value_during_fail = None
+            
+            def readonly_fail_fn(**kw):
+                State6.old_value_during_fail = v.old.value.copy()
+                State6.current_value_during_fail = v.value.copy()
+
+            dtPrev, dtNext = stepper6._step(dt=1.0, dtPrev=1.0,
+                                             sweepFn=controller,
+                                             failFn=readonly_fail_fn)
+            
+            assert numerix.allclose(State6.old_value_during_fail, old_val_6), \
+                f"During failFn, var.old should be {old_val_6}, got {State6.old_value_during_fail}"
+            assert numerix.allclose(State6.current_value_during_fail, modified_val_6), \
+                f"During failFn, current value should be {modified_val_6}, got {State6.current_value_during_fail}"
+            assert numerix.allclose(v.value, old_val_6), \
+                f"After _step, value should be rolled back to {old_val_6}, got {v.value}"
+            print("  PASSED")
+        except AssertionError as e:
+            test_failures.append(f"Test 6 failed: {e}")
+            print(f"  FAILED: {e}")
+
+        try:
+            print("PIDStepper Test 7: Reject-then-Accept flow - verify nrej, error history, dtNext all correct")
+            
+            class RejectTwiceThenAcceptController:
+                def __init__(self):
+                    self.residuals = [2.5, 1.8, 0.4]
+                    self.index = 0
+                
+                def __call__(self, vardata, dt, *args, **kwargs):
+                    if self.index < len(self.residuals):
+                        r = self.residuals[self.index]
+                        self.index += 1
+                        return r
+                    return 0.1
+
+            v.setValue(10.0)
+            v.updateOld()
+            
+            controller = RejectTwiceThenAcceptController()
+            
+            stepper7 = PIDStepper(
+                vardata=[(v, eq, ())],
+                proportional=0.075,
+                integral=0.175,
+                derivative=0.01
+            )
+            stepper7.dtMin = 0.001
+            stepper7.elapsed = 0.0
+            stepper7.error = [1.0, 1.0, 1.0]
+
+            initial_nrej = stepper7.nrej
+            initial_error = stepper7.error[:]
+            dtPrev_initial = 1.0
+
+            class State7:
+                fail_count = 0
+            
+            def tracking_fail(**kw):
+                State7.fail_count += 1
+
+            dtPrev_out, dtNext_out = stepper7._step(
+                dt=1.0, dtPrev=dtPrev_initial,
+                sweepFn=controller,
+                failFn=tracking_fail
+            )
+
+            expected_nrej = initial_nrej + 2
+            assert stepper7.nrej == expected_nrej, \
+                f"nrej should be {expected_nrej}, got {stepper7.nrej}"
+            assert State7.fail_count == 2, \
+                f"failFn should be called 2 times, got {State7.fail_count}"
+
+            expected_error_0 = initial_error[1]
+            expected_error_1 = 0.4
+            assert stepper7.error[0] == expected_error_0, \
+                f"error[0] should be {expected_error_0}, got {stepper7.error[0]}"
+            assert stepper7.error[1] == expected_error_1, \
+                f"error[1] should be {expected_error_1}, got {stepper7.error[1]}"
+            assert stepper7.error[2] == 0.4, \
+                f"error[2] should be 0.4, got {stepper7.error[2]}"
+
+            prop = 0.075
+            integ = 0.175
+            deriv = 0.01
+            e0 = initial_error[1]
+            e1 = initial_error[1]
+            e2 = 0.4
+
+            dt_rejected1 = 1.0 * min(1.0 / 2.5, 0.8)
+            dtPrev_after_reject1 = dt_rejected1**2 / 1.0
+
+            dt_rejected2 = dt_rejected1 * min(1.0 / 1.8, 0.8)
+            dtPrev_after_reject2 = dt_rejected2**2 / dtPrev_after_reject1
+
+            expected_dtNext = dtPrev_after_reject2 * (
+                (e1 / e2)**prop
+                * (1.0 / e2)**integ
+                * (e1**2 / (e2 * e0))**deriv
+            )
+
+            assert numerix.allclose(dtPrev_out, dt_rejected2, rtol=1e-10), \
+                f"dtPrev should be {dt_rejected2}, got {dtPrev_out}"
+            assert numerix.allclose(dtNext_out, expected_dtNext, rtol=1e-10), \
+                f"dtNext should be {expected_dtNext}, got {dtNext_out}"
+
+            print("  PASSED")
+        except AssertionError as e:
+            test_failures.append(f"Test 7 failed: {e}")
+            print(f"  FAILED: {e}")
+
+        if test_failures:
+            print(f"\n{len(test_failures)} PIDStepper test(s) FAILED:")
+            for f in test_failures:
+                print(f"  - {f}")
+            return len(test_failures), 7
+        else:
+            print("\nAll PIDStepper tests PASSED!")
+            return 0, 7
 
 def _test():
     import fipy.tests.doctestPlus

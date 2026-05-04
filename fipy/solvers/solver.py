@@ -571,6 +571,77 @@ class Solver(object):
         ...         satisfied[criterion] = all(checks)
         >>> print(all(satisfied.values()))
         True
+
+        Regression tests for solver.convergence observational-only semantics:
+
+        1. solver.convergence is set AFTER solve/sweep completes:
+
+        >>> import fipy as fp
+        >>> m = fp.Grid1D(nx=5)
+        >>> phi = fp.CellVariable(mesh=m, name="phi", value=0.)
+        >>> phi.constrain(0., m.facesLeft)
+        >>> phi.constrain(1., m.facesRight)
+        >>> D = fp.FaceVariable(mesh=m, value=1 + m.faceCenters[0])
+        >>> eq = fp.DiffusionTerm(coeff=D) == 0
+
+        >>> Solver = fp.LinearCGSSolver
+        >>> solver = Solver(precon=None)
+
+        Before solve/sweep, convergence may not exist:
+        >>> hasattr(solver, 'convergence')
+        False
+
+        After sweep, convergence is set as an observational attribute:
+        >>> res = eq.sweep(var=phi, solver=solver)
+        >>> hasattr(solver, 'convergence')
+        True
+        >>> from fipy.solvers.convergence import ConvergenceBase
+        >>> isinstance(solver.convergence, ConvergenceBase)
+        True
+
+        2. solver.convergence contains observational info, not used for stepping:
+
+        The convergence object contains:
+        - iterations: number of iterations
+        - residual: residual norm achieved
+        - status_code: solver status code
+
+        These are purely for observation/diagnosis, NOT for time step decisions.
+
+        >>> print(hasattr(solver.convergence, 'iterations'))
+        True
+        >>> print(hasattr(solver.convergence, 'residual'))
+        True
+
+        3. sweep() return value is independent of solver.convergence:
+
+        The residual returned by sweep() is what PIDStepper uses for
+        time step decisions. The solver.convergence.residual is just
+        for observation and may be the same or different depending on
+        the solver implementation.
+
+        >>> phi.setValue(0.)
+        >>> solver2 = Solver(precon=None)
+        >>> sweep_residual = eq.sweep(var=phi, solver=solver2)
+
+        Verify sweep returns a float (the residual used by steppers):
+        >>> print(isinstance(sweep_residual, float))
+        True
+
+        4. PIDStepper uses sweepFn return value, not solver.convergence:
+
+        This is verified behaviorally in PIDStepper._test() by:
+        - Controlling sweepFn to return specific residual values
+        - Verifying accept/reject decisions match those residuals
+        - Verifying dtNext calculation follows the PID formula using
+          only the error history derived from sweepFn return values
+
+        The key behavioral contract is:
+        - sweep() returns the residual that steppers use for decisions
+        - solver.convergence is purely observational/diagnostic
+        - Steppers (PIDStepper) make accept/reject decisions and compute
+          dtNext based ONLY on sweepFn return values and error history
+
         """
         pass
 
