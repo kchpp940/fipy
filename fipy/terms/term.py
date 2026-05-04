@@ -865,6 +865,52 @@ class Term(object):
         >>> eqn = TransientTerm() == DiffusionTerm([[[0.01, -1], [1, 0.01]]])
         >>> res = eqn.sweep(var=v, dt=1.)
 
+        Boundary: Term.sweep vs Term.solve vs solver.convergence
+
+        1. sweep() returns residual, solve() returns None:
+
+           >>> from fipy import Grid1D, CellVariable, DiffusionTerm
+           >>> from fipy.solvers import DummySolver
+           >>> mesh = Grid1D(nx=3)
+           >>> var = CellVariable(mesh=mesh, value=[1, 2, 3])
+           >>> eq = DiffusionTerm(coeff=1.)
+           >>> sweep_result = eq.sweep(var=var, solver=DummySolver())
+           >>> sweep_result is not None
+           True
+           >>> isinstance(sweep_result, (int, float))
+           True
+           >>> solve_result = eq.solve(var=var, solver=DummySolver())
+           >>> print(solve_result)
+           None
+
+        2. Key boundaries for time stepping:
+
+           There are three distinct mechanisms, each with different purposes:
+
+           a) Term.sweep() return value:
+              - Returns the residual (L2 norm of r = Lx - b)
+              - Used by Steppers (like PIDStepper) for time step control
+              - This is the PRIMARY mechanism for adaptive time stepping
+
+           b) Term.solve() return value:
+              - Returns None
+              - Used when residual is not needed
+
+           c) solver.convergence:
+              - Contains linear solver iteration info (iterations, residual, status)
+              - Set AFTER solver._solve() is called
+              - For DIAGNOSTIC/DEBUGGING purposes only
+              - CANNOT replace PIDStepper.error for time step control!
+
+           Important distinctions:
+           - PIDStepper.error: relative change in variable values between steps
+             (used to decide whether to accept/reject a time step)
+           - solver.convergence.residual: linear solver iteration residual
+             (internal to a single sweep/solve call)
+           - Term.sweep() return value: the residual AFTER solver convergence
+             (used by steppers for time step decisions)
+
+           These serve different purposes and must not be confused.
         """
 
 class __Term(Term):
