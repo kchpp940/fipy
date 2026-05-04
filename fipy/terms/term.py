@@ -8,26 +8,7 @@ from fipy.tools.timer import Timer
 from fipy.terms import AbstractBaseClassError
 from fipy.terms import SolutionVariableRequiredError
 
-__all__ = [
-    "Term",
-    "enableTimeStepDiagnostics",
-    "disableTimeStepDiagnostics",
-    "isTimeStepDiagnosticsEnabled"
-]
-
-_time_step_diagnostics_enabled = False
-
-def enableTimeStepDiagnostics():
-    global _time_step_diagnostics_enabled
-    _time_step_diagnostics_enabled = True
-
-def disableTimeStepDiagnostics():
-    global _time_step_diagnostics_enabled
-    _time_step_diagnostics_enabled = False
-
-def isTimeStepDiagnosticsEnabled():
-    global _time_step_diagnostics_enabled
-    return _time_step_diagnostics_enabled
+__all__ = ["Term"]
 
 class Term(object):
     """Base class for elements of a partial differential equation.
@@ -59,10 +40,6 @@ class Term(object):
 
         self._log = logging.getLogger(self.__class__.__module__
                                       + "." + self.__class__.__name__)
-
-        self._timeStepDiagnostics = None
-        self._timeStepCounter = 0
-        self._timeStepDiagnosticsConfig = None
 
     def _calcVars(self):
         raise NotImplementedError
@@ -214,53 +191,12 @@ class Term(object):
 
         self._log.debug("BEGIN solve")
 
-        diagnostics = self._getTimeStepDiagnostics()
-        var_old = None
-        in_stepper_context = False
-
-        if diagnostics is not None and dt is not None:
-            if diagnostics._current_record is None:
-                self._timeStepCounter += 1
-                diagnostics.start_step(dt=dt, step_number=self._timeStepCounter)
-                from fipy.tools.timeStepDiagnostics import TimeStepSource
-                diagnostics.record_dt_source(TimeStepSource.USER)
-            else:
-                in_stepper_context = True
-
-            if var is not None:
-                try:
-                    var_old = var.copy()
-                except Exception:
-                    var_old = None
-
         with Timer() as t:
             solver = self._prepareLinearSystem(var, solver, boundaryConditions, dt)
 
             solver._solve()
 
         self._log.debug("END solve - {} ns".format(t.elapsed))
-
-        if diagnostics is not None and dt is not None:
-            try:
-                residual = solver._calcResidual()
-                diagnostics.record_residual(residual)
-            except Exception:
-                pass
-
-            if var is not None and var_old is not None:
-                try:
-                    diagnostics.record_variable_increment(var, var_old)
-                except Exception:
-                    pass
-
-            try:
-                if hasattr(solver, 'convergence'):
-                    diagnostics.record_solver_result(solver.convergence)
-            except Exception:
-                pass
-
-            if not in_stepper_context:
-                diagnostics.end_step()
 
     def sweep(self, var=None, solver=None, boundaryConditions=(), dt=None, underRelaxation=None, residualFn=None, cacheResidual=False, cacheError=False):
         r"""
@@ -295,32 +231,13 @@ class Term(object):
             :math:`\mathsf{L}\vec{e}=\vec{r}` for the error vector
             :math:`\vec{e}` and store it in the `errorVector` member of
             `Term`
-
+        
         Returns
         -------
         residual : ~fipy.variables.cellVariable.CellVariable
             The residual vector :math:`\vec{r}=\mathsf{L}\vec{x} - \vec{b}`
         """
         self._log.debug("BEGIN sweep")
-
-        diagnostics = self._getTimeStepDiagnostics()
-        var_old = None
-        in_stepper_context = False
-
-        if diagnostics is not None and dt is not None:
-            if diagnostics._current_record is None:
-                self._timeStepCounter += 1
-                diagnostics.start_step(dt=dt, step_number=self._timeStepCounter)
-                from fipy.tools.timeStepDiagnostics import TimeStepSource
-                diagnostics.record_dt_source(TimeStepSource.USER)
-            else:
-                in_stepper_context = True
-
-            if var is not None:
-                try:
-                    var_old = var.copy()
-                except Exception:
-                    var_old = None
 
         with Timer() as t:
             solver = self._prepareLinearSystem(var=var, solver=solver, boundaryConditions=boundaryConditions, dt=dt)
@@ -344,27 +261,6 @@ class Term(object):
             solver._solve()
 
         self._log.debug("END sweep - {} ns".format(t.elapsed))
-
-        if diagnostics is not None and dt is not None:
-            try:
-                diagnostics.record_residual(residual)
-            except Exception:
-                pass
-
-            if var is not None and var_old is not None:
-                try:
-                    diagnostics.record_variable_increment(var, var_old)
-                except Exception:
-                    pass
-
-            try:
-                if hasattr(solver, 'convergence'):
-                    diagnostics.record_solver_result(solver.convergence)
-            except Exception:
-                pass
-
-            if not in_stepper_context:
-                diagnostics.end_step()
 
         return residual
 
@@ -551,40 +447,6 @@ class Term(object):
     def getDefaultSolver(self, var=None, solver=None, *args, **kwargs):
         from fipy.solvers import DefaultSolver
         return solver or self._getDefaultSolver(var, solver, *args, **kwargs) or DefaultSolver(*args, **kwargs)
-
-    def enableTimeStepDiagnostics(self, config=None):
-        self._timeStepDiagnosticsConfig = config
-        self._initTimeStepDiagnostics()
-
-    def disableTimeStepDiagnostics(self):
-        self._timeStepDiagnostics = None
-        self._timeStepDiagnosticsConfig = None
-
-    def _initTimeStepDiagnostics(self):
-        if self._timeStepDiagnostics is None:
-            from fipy.tools.timeStepDiagnostics import TimeStepDiagnostics
-            self._timeStepDiagnostics = TimeStepDiagnostics(
-                config=self._timeStepDiagnosticsConfig
-            )
-        return self._timeStepDiagnostics
-
-    def _getTimeStepDiagnostics(self):
-        if isTimeStepDiagnosticsEnabled() or self._timeStepDiagnostics is not None:
-            return self._initTimeStepDiagnostics()
-        return None
-
-    def getTimeStepDiagnostics(self):
-        return self._timeStepDiagnostics
-
-    def getTimeStepRecommendation(self):
-        if self._timeStepDiagnostics:
-            return self._timeStepDiagnostics.get_latest_recommendation()
-        return None
-
-    def getTimeStepHistory(self):
-        if self._timeStepDiagnostics:
-            return self._timeStepDiagnostics.get_history()
-        return []
 
     def __add__(self, other):
         if isinstance(other, (int, float)) and other == 0:

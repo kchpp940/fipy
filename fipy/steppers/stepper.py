@@ -1,28 +1,6 @@
 __docformat__ = 'restructuredtext'
 
-import logging
-
 __all__ = ["Stepper"]
-
-
-def _get_stepper_diagnostics(vardata):
-    from fipy.tools.timeStepDiagnostics import (
-        getGlobalTimeStepDiagnostics,
-        TimeStepSource
-    )
-
-    diag = getGlobalTimeStepDiagnostics()
-    if diag:
-        return diag
-
-    for var, eqn, bcs in vardata:
-        if hasattr(eqn, 'getTimeStepDiagnostics'):
-            eqn_diag = eqn.getTimeStepDiagnostics()
-            if eqn_diag:
-                return eqn_diag
-
-    return None
-
 
 class Stepper(object):
     """Rudimentary utility class for iterating time steps
@@ -33,9 +11,6 @@ class Stepper(object):
 
     def __init__(self, vardata=()):
         self.vardata = vardata
-        self._step_counter = 0
-        self._log = logging.getLogger(self.__class__.__module__
-                                      + "." + self.__class__.__name__)
 
     def sweepFn(vardata, dt, *args, **kwargs):
         residual = 0
@@ -76,8 +51,6 @@ class Stepper(object):
 
         self.elapsed = 0.
 
-        diagnostics = _get_stepper_diagnostics(self.vardata)
-
         while self.elapsed < dt:
             dtMax = dt - self.elapsed
             if dtTry > dtMax:
@@ -89,27 +62,9 @@ class Stepper(object):
             for var, eqn, bcs in self.vardata:
                 var.updateOld()
 
-            dt_original = dtTry
-
-            if diagnostics:
-                self._step_counter += 1
-                diagnostics.start_step(dt=dtTry, step_number=self._step_counter)
-                diagnostics.record_dt_source(
-                    __import__('fipy.tools.timeStepDiagnostics', fromlist=['TimeStepSource']).TimeStepSource.STEPPER
-                )
-                diagnostics.record_stepper_attempt(dt_tried=dtTry, substep_number=0)
-
             dtPrev, dtTry = self._step(dt=dtTry, dtPrev=dtPrev,
                                        sweepFn=sweepFn, failFn=failFn,
                                        *args, **kwargs)
-
-            if diagnostics:
-                diagnostics.record_stepper_accept(
-                    dt_accepted=dtPrev,
-                    dt_next=dtTry,
-                    error=None
-                )
-                diagnostics.end_step()
 
             self.elapsed += dtPrev
 

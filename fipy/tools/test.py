@@ -10,8 +10,7 @@ def _suite():
             'dump',
             'vector',
             'sharedtempfile',
-            'timer',
-            'timeStepDiagnostics'
+            'timer'
         ), base = __name__)
 
     return theSuite

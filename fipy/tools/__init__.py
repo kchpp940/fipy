@@ -56,8 +56,6 @@ from .dimensions.physicalField import PhysicalField
 from fipy.tools.numerix import *
 from fipy.tools.sharedtempfile import SharedTemporaryFile
 
-from fipy.tools import timeStepDiagnostics
-
 __all__ = ["serialComm",
            "parallelComm",
            "dump",
@@ -66,8 +64,7 @@ __all__ = ["serialComm",
            "PhysicalField",
            "serial",
            "parallel",
-           "SharedTemporaryFile",
-           "timeStepDiagnostics"]
+           "SharedTemporaryFile"]
 
 import os
 if 'FIPY_INCLUDE_NUMERIX_ALL' in os.environ:
